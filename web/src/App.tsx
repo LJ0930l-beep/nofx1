@@ -2,7 +2,7 @@ import { RouterProvider } from 'react-router-dom'
 import { LanguageProvider } from './contexts/LanguageContext'
 import { AuthProvider } from './contexts/AuthContext'
 import { ConfirmDialogProvider } from './components/ConfirmDialog'
-import { router } from './routes'
+import { router } from './routes/index';
 import { useSystemConfig } from './hooks/useSystemConfig'
 import { useAuth } from './contexts/AuthContext'
 import { useLanguage } from './contexts/LanguageContext'

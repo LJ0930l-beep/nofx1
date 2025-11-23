@@ -9,11 +9,13 @@ type Data struct {
 	PriceChange1h     float64 // 1小时价格变化百分比
 	PriceChange4h     float64 // 4小时价格变化百分比
 	CurrentEMA20      float64
+	CurrentEMA200     float64
 	CurrentMACD       float64
 	CurrentRSI7       float64
 	OpenInterest      *OIData
 	FundingRate       float64
 	IntradaySeries    *IntradayData
+	MidTermData       *MidTermData  // 15分钟和30分钟数据
 	LongerTermContext *LongerTermData
 }
 
@@ -25,23 +27,58 @@ type OIData struct {
 
 // IntradayData 日内数据(3分钟间隔)
 type IntradayData struct {
-	MidPrices   []float64
-	EMA20Values []float64
-	MACDValues  []float64
-	RSI7Values  []float64
-	RSI14Values []float64
-	Volume      []float64
-	ATR14       float64
+	MidPrices    []float64
+	EMA20Values  []float64
+	EMA200Values []float64
+	MACDValues   []float64
+	RSI7Values   []float64
+	RSI14Values  []float64
+	Volume       []float64
+	VOLValues    []float64
+	ATR14        float64
+}
+
+// MidTermData 中期数据(15分钟、30分钟和1小时时间框架)
+type MidTermData struct {
+	EMA20_15m     float64
+	EMA20_30m     float64
+	EMA20_1h      float64
+	EMA50_15m     float64
+	EMA50_30m     float64
+	EMA50_1h      float64
+	EMA200_15m    float64
+	EMA200_30m    float64
+	EMA200_1h     float64
+	ATR14_15m     float64
+	ATR14_30m     float64
+	ATR14_1h      float64
+	CurrentVolume15m float64
+	CurrentVolume30m float64
+	CurrentVolume1h  float64
+	AverageVolume15m float64
+	AverageVolume30m float64
+	AverageVolume1h  float64
+	VOL15m        []float64
+	VOL30m        []float64
+	VOL1h         []float64
+	MACDValues15m    []float64
+	MACDValues30m    []float64
+	MACDValues1h     []float64
+	RSI14Values15m   []float64
+	RSI14Values30m   []float64
+	RSI14Values1h    []float64
 }
 
 // LongerTermData 长期数据(4小时时间框架)
 type LongerTermData struct {
 	EMA20         float64
 	EMA50         float64
+	EMA200        float64
 	ATR3          float64
 	ATR14         float64
 	CurrentVolume float64
 	AverageVolume float64
+	VOL4h         []float64
 	MACDValues    []float64
 	RSI14Values   []float64
 }

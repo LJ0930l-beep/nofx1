@@ -15,13 +15,16 @@ type WSMonitor struct {
 	symbols        []string
 	featuresMap    sync.Map
 	alertsChan     chan Alert
-	klineDataMap3m sync.Map // 存储每个交易对的K线历史数据
-	klineDataMap4h sync.Map // 存储每个交易对的K线历史数据
-	tickerDataMap  sync.Map // 存储每个交易对的ticker数据
-	batchSize      int
-	filterSymbols  sync.Map // 使用sync.Map来存储需要监控的币种和其状态
-	symbolStats    sync.Map // 存储币种统计信息
-	FilterSymbol   []string //经过筛选的币种
+	klineDataMap3m  sync.Map // 存储每个交易对的K线历史数据
+	klineDataMap15m sync.Map // 存储每个交易对的K线历史数据
+	klineDataMap30m sync.Map // 存储每个交易对的K线历史数据
+	klineDataMap1h  sync.Map // 存储每个交易对的K线历史数据
+	klineDataMap4h  sync.Map // 存储每个交易对的K线历史数据
+	tickerDataMap   sync.Map // 存储每个交易对的ticker数据
+	batchSize       int
+	filterSymbols   sync.Map // 使用sync.Map来存储需要监控的币种和其状态
+	symbolStats     sync.Map // 存储币种统计信息
+	FilterSymbol    []string //经过筛选的币种
 }
 type SymbolStats struct {
 	LastActiveTime   time.Time
@@ -32,7 +35,7 @@ type SymbolStats struct {
 }
 
 var WSMonitorCli *WSMonitor
-var subKlineTime = []string{"3m", "4h"} // 管理订阅流的K线周期
+var subKlineTime = []string{"3m", "15m", "30m", "1h", "4h"} // 管理订阅流的K线周期
 
 func NewWSMonitor(batchSize int) *WSMonitor {
 	WSMonitorCli = &WSMonitor{
@@ -90,17 +93,51 @@ func (m *WSMonitor) initializeHistoricalData() error {
 			defer func() { <-semaphore }()
 
 			// 获取历史K线数据
-			klines, err := apiClient.GetKlines(s, "3m", 100)
+			klines3m, err := apiClient.GetKlines(s, "3m", 250)
 			if err != nil {
 				log.Printf("获取 %s 历史数据失败: %v", s, err)
 				return
 			}
-			if len(klines) > 0 {
-				m.klineDataMap3m.Store(s, klines)
-				log.Printf("已加载 %s 的历史K线数据-3m: %d 条", s, len(klines))
+			if len(klines3m) > 0 {
+				m.klineDataMap3m.Store(s, klines3m)
+				log.Printf("已加载 %s 的历史K线数据-3m: %d 条", s, len(klines3m))
 			}
-			// 获取历史K线数据
-			klines4h, err := apiClient.GetKlines(s, "4h", 100)
+			
+			// 获取15分钟历史K线数据
+			klines15m, err := apiClient.GetKlines(s, "15m", 250)
+			if err != nil {
+				log.Printf("获取 %s 历史数据失败: %v", s, err)
+				return
+			}
+			if len(klines15m) > 0 {
+				m.klineDataMap15m.Store(s, klines15m)
+				log.Printf("已加载 %s 的历史K线数据-15m: %d 条", s, len(klines15m))
+			}
+			
+			// 获取30分钟历史K线数据
+			klines30m, err := apiClient.GetKlines(s, "30m", 250)
+			if err != nil {
+				log.Printf("获取 %s 历史数据失败: %v", s, err)
+				return
+			}
+			if len(klines30m) > 0 {
+				m.klineDataMap30m.Store(s, klines30m)
+				log.Printf("已加载 %s 的历史K线数据-30m: %d 条", s, len(klines30m))
+			}
+			
+			// 获取1小时历史K线数据
+			klines1h, err := apiClient.GetKlines(s, "1h", 250)
+			if err != nil {
+				log.Printf("获取 %s 历史数据失败: %v", s, err)
+				return
+			}
+			if len(klines1h) > 0 {
+				m.klineDataMap1h.Store(s, klines1h)
+				log.Printf("已加载 %s 的历史K线数据-1h: %d 条", s, len(klines1h))
+			}
+			
+			// 获取4小时历史K线数据
+			klines4h, err := apiClient.GetKlines(s, "4h", 250)
 			if err != nil {
 				log.Printf("获取 %s 历史数据失败: %v", s, err)
 				return
@@ -182,6 +219,12 @@ func (m *WSMonitor) getKlineDataMap(_time string) *sync.Map {
 	var klineDataMap *sync.Map
 	if _time == "3m" {
 		klineDataMap = &m.klineDataMap3m
+	} else if _time == "15m" {
+		klineDataMap = &m.klineDataMap15m
+	} else if _time == "30m" {
+		klineDataMap = &m.klineDataMap30m
+	} else if _time == "1h" {
+		klineDataMap = &m.klineDataMap1h
 	} else if _time == "4h" {
 		klineDataMap = &m.klineDataMap4h
 	} else {
@@ -221,7 +264,12 @@ func (m *WSMonitor) processKlineUpdate(symbol string, wsData KlineWSData, _time 
 			klines = append(klines, kline)
 
 			// 保持数据长度
-			if len(klines) > 100 {
+			limit := 100
+			if _time == "3m" || _time == "15m" || _time == "30m" || _time == "1h" || _time == "4h" {
+				// 这些时间周期的K线需要更多数据来计算EMA200
+				limit = 250
+			}
+			if len(klines) > limit {
 				klines = klines[1:]
 			}
 		}
@@ -238,7 +286,13 @@ func (m *WSMonitor) GetCurrentKlines(symbol string, duration string) ([]Kline, e
 	if !exists {
 		// 如果Ws数据未初始化完成时,单独使用api获取 - 兼容性代码 (防止在未初始化完成是,已经有交易员运行)
 		apiClient := NewAPIClient()
-		klines, err := apiClient.GetKlines(symbol, duration, 100)
+		// 根据不同的时间周期获取不同数量的K线数据
+		limit := 100
+		if duration == "3m" || duration == "15m" || duration == "30m" || duration == "1h" || duration == "4h" {
+			// 这些时间周期的K线需要更多数据来计算EMA200
+			limit = 250
+		}
+		klines, err := apiClient.GetKlines(symbol, duration, limit)
 		if err != nil {
 			return nil, fmt.Errorf("获取%v分钟K线失败: %v", duration, err)
 		}

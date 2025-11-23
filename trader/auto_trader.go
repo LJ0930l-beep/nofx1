@@ -660,6 +660,12 @@ func (at *AutoTrader) buildTradingContext() (*decision.Context, error) {
 		Performance:    performance, // 添加历史表现分析
 	}
 
+	// 7. 获取市场数据
+	if err := decision.FetchMarketDataForContext(ctx); err != nil {
+		log.Printf("⚠️  获取市场数据失败: %v", err)
+		// 不影响主流程，继续执行（但MarketDataMap会为空）
+	}
+
 	return ctx, nil
 }
 

@@ -26,7 +26,7 @@ var (
 
 // Get 获取指定代币的市场数据
 func Get(symbol string) (*Data, error) {
-	var klines3m, klines4h []Kline
+	var klines3m, klines15m, klines30m, klines1h, klines4h []Kline
 	var err error
 	// 标准化symbol
 	symbol = Normalize(symbol)
@@ -40,6 +40,27 @@ func Get(symbol string) (*Data, error) {
 	if isStaleData(klines3m, symbol) {
 		log.Printf("⚠️  WARNING: %s detected stale data (consecutive price freeze), skipping symbol", symbol)
 		return nil, fmt.Errorf("%s data is stale, possible cache failure", symbol)
+	}
+
+	// 获取15分钟K线数据
+	klines15m, err = WSMonitorCli.GetCurrentKlines(symbol, "15m")
+	if err != nil {
+		log.Printf("获取15分钟K线失败: %v", err)
+		// 不返回错误，继续处理其他数据
+	}
+
+	// 获取30分钟K线数据
+	klines30m, err = WSMonitorCli.GetCurrentKlines(symbol, "30m")
+	if err != nil {
+		log.Printf("获取30分钟K线失败: %v", err)
+		// 不返回错误，继续处理其他数据
+	}
+
+	// 获取1小时K线数据
+	klines1h, err = WSMonitorCli.GetCurrentKlines(symbol, "1h")
+	if err != nil {
+		log.Printf("获取1小时K线失败: %v", err)
+		// 不返回错误，继续处理其他数据
 	}
 
 	// 获取4小时K线数据 (最近10个)
@@ -59,6 +80,7 @@ func Get(symbol string) (*Data, error) {
 	// 计算当前指标 (基于3分钟最新数据)
 	currentPrice := klines3m[len(klines3m)-1].Close
 	currentEMA20 := calculateEMA(klines3m, 20)
+	currentEMA200 := calculateEMA(klines3m, 200)
 	currentMACD := calculateMACD(klines3m)
 	currentRSI7 := calculateRSI(klines3m, 7)
 
@@ -94,6 +116,13 @@ func Get(symbol string) (*Data, error) {
 	// 计算日内系列数据
 	intradayData := calculateIntradaySeries(klines3m)
 
+	// 计算中期数据 (15分钟、30分钟和1小时)
+	// 即使某些时间框架数据缺失，也计算可用的MidTermData
+	var midTermData *MidTermData
+	if len(klines15m) > 0 || len(klines30m) > 0 || len(klines1h) > 0 {
+		midTermData = calculateMidTermData(klines15m, klines30m, klines1h)
+	}
+
 	// 计算长期数据
 	longerTermData := calculateLongerTermData(klines4h)
 
@@ -103,11 +132,13 @@ func Get(symbol string) (*Data, error) {
 		PriceChange1h:     priceChange1h,
 		PriceChange4h:     priceChange4h,
 		CurrentEMA20:      currentEMA20,
+		CurrentEMA200:     currentEMA200,
 		CurrentMACD:       currentMACD,
 		CurrentRSI7:       currentRSI7,
 		OpenInterest:      oiData,
 		FundingRate:       fundingRate,
 		IntradaySeries:    intradayData,
+		MidTermData:       midTermData,
 		LongerTermContext: longerTermData,
 	}, nil
 }
@@ -226,15 +257,156 @@ func calculateATR(klines []Kline, period int) float64 {
 	return atr
 }
 
+// calculateVOL 计算成交量指标 (VOL)
+func calculateVOL(klines []Kline, period int) []float64 {
+	if len(klines) < period {
+		return make([]float64, 0)
+	}
+
+	volValues := make([]float64, 0, len(klines))
+	
+	// 计算每个点的VOL指标（简单移动平均）
+	for i := period - 1; i < len(klines); i++ {
+		sum := 0.0
+		for j := i - period + 1; j <= i; j++ {
+			sum += klines[j].Volume
+		}
+		volValues = append(volValues, sum/float64(period))
+	}
+	
+	return volValues
+}
+
+// calculateMidTermData 计算中期数据 (15分钟和30分钟)
+func calculateMidTermData(klines15m, klines30m, klines1h []Kline) *MidTermData {
+	data := &MidTermData{
+		MACDValues15m: make([]float64, 0, 10),
+		MACDValues30m: make([]float64, 0, 10),
+		MACDValues1h:  make([]float64, 0, 10),
+		RSI14Values15m: make([]float64, 0, 10),
+		RSI14Values30m: make([]float64, 0, 10),
+		RSI14Values1h:  make([]float64, 0, 10),
+	}
+
+	// 计算15分钟EMA
+	data.EMA20_15m = calculateEMA(klines15m, 20)
+	data.EMA50_15m = calculateEMA(klines15m, 50)
+	data.EMA200_15m = calculateEMA(klines15m, 200)
+
+	// 计算30分钟EMA
+	data.EMA20_30m = calculateEMA(klines30m, 20)
+	data.EMA50_30m = calculateEMA(klines30m, 50)
+	data.EMA200_30m = calculateEMA(klines30m, 200)
+
+	// 计算1小时EMA
+	data.EMA20_1h = calculateEMA(klines1h, 20)
+	data.EMA50_1h = calculateEMA(klines1h, 50)
+	data.EMA200_1h = calculateEMA(klines1h, 200)
+
+	// 计算ATR
+	data.ATR14_15m = calculateATR(klines15m, 14)
+	data.ATR14_30m = calculateATR(klines30m, 14)
+	data.ATR14_1h = calculateATR(klines1h, 14)
+
+	// 计算成交量
+	if len(klines15m) > 0 {
+		data.CurrentVolume15m = klines15m[len(klines15m)-1].Volume
+		// 计算平均成交量
+		sum := 0.0
+		for _, k := range klines15m {
+			sum += k.Volume
+		}
+		data.AverageVolume15m = sum / float64(len(klines15m))
+	}
+
+	if len(klines30m) > 0 {
+		data.CurrentVolume30m = klines30m[len(klines30m)-1].Volume
+		// 计算平均成交量
+		sum := 0.0
+		for _, k := range klines30m {
+			sum += k.Volume
+		}
+		data.AverageVolume30m = sum / float64(len(klines30m))
+	}
+
+	if len(klines1h) > 0 {
+		data.CurrentVolume1h = klines1h[len(klines1h)-1].Volume
+		// 计算平均成交量
+		sum := 0.0
+		for _, k := range klines1h {
+			sum += k.Volume
+		}
+		data.AverageVolume1h = sum / float64(len(klines1h))
+	}
+
+	// 计算VOL指标
+	data.VOL15m = calculateVOL(klines15m, 10)
+	data.VOL30m = calculateVOL(klines30m, 10)
+	data.VOL1h = calculateVOL(klines1h, 10)
+
+	// 计算MACD和RSI序列
+	start15m := len(klines15m) - 10
+	if start15m < 0 {
+		start15m = 0
+	}
+
+	start30m := len(klines30m) - 10
+	if start30m < 0 {
+		start30m = 0
+	}
+
+	start1h := len(klines1h) - 10
+	if start1h < 0 {
+		start1h = 0
+	}
+
+	for i := start15m; i < len(klines15m); i++ {
+		if i >= 25 {
+			macd := calculateMACD(klines15m[:i+1])
+			data.MACDValues15m = append(data.MACDValues15m, macd)
+		}
+		if i >= 14 {
+			rsi14 := calculateRSI(klines15m[:i+1], 14)
+			data.RSI14Values15m = append(data.RSI14Values15m, rsi14)
+		}
+	}
+
+	for i := start30m; i < len(klines30m); i++ {
+		if i >= 25 {
+			macd := calculateMACD(klines30m[:i+1])
+			data.MACDValues30m = append(data.MACDValues30m, macd)
+		}
+		if i >= 14 {
+			rsi14 := calculateRSI(klines30m[:i+1], 14)
+			data.RSI14Values30m = append(data.RSI14Values30m, rsi14)
+		}
+	}
+
+	for i := start1h; i < len(klines1h); i++ {
+		if i >= 25 {
+			macd := calculateMACD(klines1h[:i+1])
+			data.MACDValues1h = append(data.MACDValues1h, macd)
+		}
+		if i >= 14 {
+			rsi14 := calculateRSI(klines1h[:i+1], 14)
+			data.RSI14Values1h = append(data.RSI14Values1h, rsi14)
+		}
+	}
+
+	return data
+}
+
 // calculateIntradaySeries 计算日内系列数据
 func calculateIntradaySeries(klines []Kline) *IntradayData {
 	data := &IntradayData{
-		MidPrices:   make([]float64, 0, 10),
-		EMA20Values: make([]float64, 0, 10),
-		MACDValues:  make([]float64, 0, 10),
-		RSI7Values:  make([]float64, 0, 10),
-		RSI14Values: make([]float64, 0, 10),
-		Volume:      make([]float64, 0, 10),
+		MidPrices:    make([]float64, 0, 10),
+		EMA20Values:  make([]float64, 0, 10),
+		EMA200Values: make([]float64, 0, 10),
+		MACDValues:   make([]float64, 0, 10),
+		RSI7Values:   make([]float64, 0, 10),
+		RSI14Values:  make([]float64, 0, 10),
+		Volume:       make([]float64, 0, 10),
+		VOLValues:    make([]float64, 0, 10),
 	}
 
 	// 获取最近10个数据点
@@ -251,6 +423,12 @@ func calculateIntradaySeries(klines []Kline) *IntradayData {
 		if i >= 19 {
 			ema20 := calculateEMA(klines[:i+1], 20)
 			data.EMA20Values = append(data.EMA20Values, ema20)
+		}
+
+		// 计算每个点的EMA200
+		if i >= 199 {
+			ema200 := calculateEMA(klines[:i+1], 200)
+			data.EMA200Values = append(data.EMA200Values, ema200)
 		}
 
 		// 计算每个点的MACD
@@ -270,6 +448,9 @@ func calculateIntradaySeries(klines []Kline) *IntradayData {
 		}
 	}
 
+	// 计算VOL指标
+	data.VOLValues = calculateVOL(klines, 10) // 使用10周期的VOL指标
+
 	// 计算3m ATR14
 	data.ATR14 = calculateATR(klines, 14)
 
@@ -286,6 +467,7 @@ func calculateLongerTermData(klines []Kline) *LongerTermData {
 	// 计算EMA
 	data.EMA20 = calculateEMA(klines, 20)
 	data.EMA50 = calculateEMA(klines, 50)
+	data.EMA200 = calculateEMA(klines, 200)
 
 	// 计算ATR
 	data.ATR3 = calculateATR(klines, 3)
@@ -301,6 +483,9 @@ func calculateLongerTermData(klines []Kline) *LongerTermData {
 		}
 		data.AverageVolume = sum / float64(len(klines))
 	}
+
+	// 计算VOL指标
+	data.VOL4h = calculateVOL(klines, 10)
 
 	// 计算MACD和RSI序列
 	start := len(klines) - 10
@@ -414,8 +599,8 @@ func Format(data *Data) string {
 
 	// 使用动态精度格式化价格
 	priceStr := formatPriceWithDynamicPrecision(data.CurrentPrice)
-	sb.WriteString(fmt.Sprintf("current_price = %s, current_ema20 = %.3f, current_macd = %.3f, current_rsi (7 period) = %.3f\n\n",
-		priceStr, data.CurrentEMA20, data.CurrentMACD, data.CurrentRSI7))
+	sb.WriteString(fmt.Sprintf("current_price = %s, current_ema20 = %.3f, current_ema200 = %.3f, current_macd = %.3f, current_rsi (7 period) = %.3f\n\n",
+		priceStr, data.CurrentEMA20, data.CurrentEMA200, data.CurrentMACD, data.CurrentRSI7))
 
 	sb.WriteString(fmt.Sprintf("In addition, here is the latest %s open interest and funding rate for perps:\n\n",
 		data.Symbol))
@@ -441,6 +626,10 @@ func Format(data *Data) string {
 			sb.WriteString(fmt.Sprintf("EMA indicators (20‑period): %s\n\n", formatFloatSlice(data.IntradaySeries.EMA20Values)))
 		}
 
+		if len(data.IntradaySeries.EMA200Values) > 0 {
+			sb.WriteString(fmt.Sprintf("EMA indicators (200‑period): %s\n\n", formatFloatSlice(data.IntradaySeries.EMA200Values)))
+		}
+
 		if len(data.IntradaySeries.MACDValues) > 0 {
 			sb.WriteString(fmt.Sprintf("MACD indicators: %s\n\n", formatFloatSlice(data.IntradaySeries.MACDValues)))
 		}
@@ -457,20 +646,89 @@ func Format(data *Data) string {
 			sb.WriteString(fmt.Sprintf("Volume: %s\n\n", formatFloatSlice(data.IntradaySeries.Volume)))
 		}
 
+		if len(data.IntradaySeries.VOLValues) > 0 {
+			sb.WriteString(fmt.Sprintf("VOL indicators (10‑period): %s\n\n", formatFloatSlice(data.IntradaySeries.VOLValues)))
+		}
+
 		sb.WriteString(fmt.Sprintf("3m ATR (14‑period): %.3f\n\n", data.IntradaySeries.ATR14))
+	}
+
+	if data.MidTermData != nil {
+		sb.WriteString("Mid‑term context (15‑minute, 30‑minute and 1‑hour timeframes):\n\n")
+
+		sb.WriteString(fmt.Sprintf("15m 20‑Period EMA: %.3f vs. 50‑Period EMA: %.3f vs. 200‑Period EMA: %.3f\n\n",
+			data.MidTermData.EMA20_15m, data.MidTermData.EMA50_15m, data.MidTermData.EMA200_15m))
+		
+		sb.WriteString(fmt.Sprintf("30m 20‑Period EMA: %.3f vs. 50‑Period EMA: %.3f vs. 200‑Period EMA: %.3f\n\n",
+			data.MidTermData.EMA20_30m, data.MidTermData.EMA50_30m, data.MidTermData.EMA200_30m))
+		
+		sb.WriteString(fmt.Sprintf("1h 20‑Period EMA: %.3f vs. 50‑Period EMA: %.3f vs. 200‑Period EMA: %.3f\n\n",
+			data.MidTermData.EMA20_1h, data.MidTermData.EMA50_1h, data.MidTermData.EMA200_1h))
+
+		sb.WriteString(fmt.Sprintf("15m ATR (14‑period): %.3f vs. 30m ATR (14‑period): %.3f vs. 1h ATR (14‑period): %.3f\n\n",
+			data.MidTermData.ATR14_15m, data.MidTermData.ATR14_30m, data.MidTermData.ATR14_1h))
+
+		sb.WriteString(fmt.Sprintf("15m Current Volume: %.3f vs. Average Volume: %.3f\n\n",
+			data.MidTermData.CurrentVolume15m, data.MidTermData.AverageVolume15m))
+			
+		sb.WriteString(fmt.Sprintf("30m Current Volume: %.3f vs. Average Volume: %.3f\n\n",
+			data.MidTermData.CurrentVolume30m, data.MidTermData.AverageVolume30m))
+			
+		sb.WriteString(fmt.Sprintf("1h Current Volume: %.3f vs. Average Volume: %.3f\n\n",
+			data.MidTermData.CurrentVolume1h, data.MidTermData.AverageVolume1h))
+
+		if len(data.MidTermData.VOL15m) > 0 {
+			sb.WriteString(fmt.Sprintf("15m VOL indicators (10‑period): %s\n\n", formatFloatSlice(data.MidTermData.VOL15m)))
+		}
+		
+		if len(data.MidTermData.VOL30m) > 0 {
+			sb.WriteString(fmt.Sprintf("30m VOL indicators (10‑period): %s\n\n", formatFloatSlice(data.MidTermData.VOL30m)))
+		}
+		
+		if len(data.MidTermData.VOL1h) > 0 {
+			sb.WriteString(fmt.Sprintf("1h VOL indicators (10‑period): %s\n\n", formatFloatSlice(data.MidTermData.VOL1h)))
+		}
+
+		if len(data.MidTermData.MACDValues15m) > 0 {
+			sb.WriteString(fmt.Sprintf("15m MACD indicators: %s\n\n", formatFloatSlice(data.MidTermData.MACDValues15m)))
+		}
+		
+		if len(data.MidTermData.MACDValues30m) > 0 {
+			sb.WriteString(fmt.Sprintf("30m MACD indicators: %s\n\n", formatFloatSlice(data.MidTermData.MACDValues30m)))
+		}
+		
+		if len(data.MidTermData.MACDValues1h) > 0 {
+			sb.WriteString(fmt.Sprintf("1h MACD indicators: %s\n\n", formatFloatSlice(data.MidTermData.MACDValues1h)))
+		}
+
+		if len(data.MidTermData.RSI14Values15m) > 0 {
+			sb.WriteString(fmt.Sprintf("15m RSI indicators (14‑Period): %s\n\n", formatFloatSlice(data.MidTermData.RSI14Values15m)))
+		}
+		
+		if len(data.MidTermData.RSI14Values30m) > 0 {
+			sb.WriteString(fmt.Sprintf("30m RSI indicators (14‑Period): %s\n\n", formatFloatSlice(data.MidTermData.RSI14Values30m)))
+		}
+		
+		if len(data.MidTermData.RSI14Values1h) > 0 {
+			sb.WriteString(fmt.Sprintf("1h RSI indicators (14‑Period): %s\n\n", formatFloatSlice(data.MidTermData.RSI14Values1h)))
+		}
 	}
 
 	if data.LongerTermContext != nil {
 		sb.WriteString("Longer‑term context (4‑hour timeframe):\n\n")
 
-		sb.WriteString(fmt.Sprintf("20‑Period EMA: %.3f vs. 50‑Period EMA: %.3f\n\n",
-			data.LongerTermContext.EMA20, data.LongerTermContext.EMA50))
+		sb.WriteString(fmt.Sprintf("20‑Period EMA: %.3f vs. 50‑Period EMA: %.3f vs. 200‑Period EMA: %.3f\n\n",
+			data.LongerTermContext.EMA20, data.LongerTermContext.EMA50, data.LongerTermContext.EMA200))
 
 		sb.WriteString(fmt.Sprintf("3‑Period ATR: %.3f vs. 14‑Period ATR: %.3f\n\n",
 			data.LongerTermContext.ATR3, data.LongerTermContext.ATR14))
 
 		sb.WriteString(fmt.Sprintf("Current Volume: %.3f vs. Average Volume: %.3f\n\n",
 			data.LongerTermContext.CurrentVolume, data.LongerTermContext.AverageVolume))
+
+		if len(data.LongerTermContext.VOL4h) > 0 {
+			sb.WriteString(fmt.Sprintf("4h VOL indicators (10‑period): %s\n\n", formatFloatSlice(data.LongerTermContext.VOL4h)))
+		}
 
 		if len(data.LongerTermContext.MACDValues) > 0 {
 			sb.WriteString(fmt.Sprintf("MACD indicators: %s\n\n", formatFloatSlice(data.LongerTermContext.MACDValues)))
